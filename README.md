@@ -68,9 +68,33 @@ GENVM_VERSION=v0.6.0-rc14 pytest
 
 ## Live run on Studionet
 
-`scripts/live_studionet.mjs` deploys the contract and runs three campaigns with two throwaway accounts and the synthetic evidence pages in `demo/`.
+`scripts/live_studionet.mjs` deployed the contract to Studionet (chain 61999) on 4 Dec 2026 and ran three campaigns with two throwaway accounts and the synthetic evidence pages in `demo/`. Every transaction was accepted with validator agreement (`MAJORITY_AGREE`, execution `SUCCESS`), and the three that move money were finalized.
 
-_Results are added below after the run._
+- Contract: [`0xBdAeac2f8b0334eE18904f82D451E6cA75FD34dc`](https://explorer-studio.genlayer.com/address/0xBdAeac2f8b0334eE18904f82D451E6cA75FD34dc)
+- Sponsor: `0x29E781bfE1D2DDe637640bf4D6AF1b9bd91959c5`, KOL wallet: `0xC23e196bFD50bbFb4308Df2eac9d9fB1300570dc`
+
+| Step | Transaction | Result |
+|---|---|---|
+| Deploy | [`0xcdfafdd2…f9d2d0`](https://explorer-studio.genlayer.com/tx/0xcdfafdd29ebcdf08fda74a3f2957fd45f92391037fd65ce18a14eb0810f9d2d0) | Contract created |
+| A `create_campaign` (0.3 GEN) | [`0x3256477c…762fb9`](https://explorer-studio.genlayer.com/tx/0x3256477ce64fd697b5b74c7b1fc1bfbb4e89dec7aa1210a16bc70b6094762fb9) | Open |
+| A `submit_evidence` (delivered post) | [`0xd9951911…8a5118`](https://explorer-studio.genlayer.com/tx/0xd99519111c2500eb32eb6f8b5304cda543c59191ff98c244acbac300ce8a5118) | Evidence set |
+| A `settle` by the KOL | [`0x91475ad5…267a71`](https://explorer-studio.genlayer.com/tx/0x91475ad51b665595f6afda026c96d884a26f7130a3799db984e8046dc6267a71) | Delivered, paid 0.3 GEN to the KOL; finalized |
+| B `create_campaign` (0.2 GEN, 7-minute deadline) | [`0xc269f9a0…92c8d1`](https://explorer-studio.genlayer.com/tx/0xc269f9a0b7a4d508f1f551ee34f5bd4a0b0891263868df2b0b097d65c892c8d1) | Open |
+| C `create_campaign` (0.1 GEN, 7-minute deadline) | [`0x680173a2…480894`](https://explorer-studio.genlayer.com/tx/0x680173a21a5db91af7519ad04515642b2809f98cce44694c18f8e3c392480894) | Open |
+| B `submit_evidence` (off-topic post) | [`0x510194cc…0873ab`](https://explorer-studio.genlayer.com/tx/0x510194cc032ddf81f08fbbfa80a02f149fdb6dccc85f40c2dfde3515f70873ab) | Evidence set |
+| B `settle` by the KOL before the deadline | [`0x418b019f…a5cd3d`](https://explorer-studio.genlayer.com/tx/0x418b019fa31995a78fcae75e6bf6ab27bec49c04f939b24ca19129d696a5cd3d) | Not delivered; campaign stays open |
+| B `settle` by the sponsor after the deadline | [`0xb5f2c6ba…bd65d2`](https://explorer-studio.genlayer.com/tx/0xb5f2c6ba5c8834d1bf6e323548177da27de8b7b0de6f69bcaecdc01e58bd65d2) | Not delivered, refunded 0.2 GEN to the sponsor; finalized |
+| C `refund_expired` after the deadline | [`0x768b3021…cb598c`](https://explorer-studio.genlayer.com/tx/0x768b30210256ae941860d3123b38a27b12c330b57e8483a5c6a442ab53cb598c) | No evidence, refunded 0.1 GEN to the sponsor; finalized |
+
+Recorded verdicts:
+
+- A: delivered, with the quote "Mihenk AI measures what KOL calls actually did after they were posted, not how many followers a KOL has. Check it out: mihenkai.com".
+- B, before the deadline: not delivered. "The post by @mihenk_demo says 'GM everyone. Coffee first, charts later.' but does not mention Mihenk AI measuring what KOL calls actually did, nor does it include the link mihenkai.com."
+- B, after the deadline: not delivered, refunded.
+
+After finalization `get_summary()` returned 3 campaigns: 1 paid, 2 refunded, 0 held. The KOL balance rose by about 0.3 GEN after the payout and the sponsor balance by 0.3 GEN minus fees after the two refunds.
+
+Payout messages need a fee allocation for the external message; the script shows how to attach one with `genlayer-js`.
 
 ## License
 
