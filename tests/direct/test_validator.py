@@ -43,11 +43,31 @@ def test_validator_rejects_malformed_leader_result(direct_vm, with_evidence, kol
     assert direct_vm.run_validator(leader_result={"delivered": "yes"}) is False
 
 
-def test_validator_agrees_on_missing_handle(direct_vm, with_evidence, kol):
-    mock_page(direct_vm, PAGE_NO_HANDLE)
+NO_HANDLE_ERROR = "[TRANSIENT] @cryptoanna is not on the evidence page; it may not have loaded"
+
+
+def test_validator_agrees_when_its_copy_also_lacks_the_handle(direct_vm, with_evidence, kol):
+    _settle_delivered(direct_vm, with_evidence, kol)
+    direct_vm.clear_mocks()
+    mock_page(direct_vm, PAGE_NO_HANDLE)  # this validator also gets the error page
+    assert direct_vm.run_validator(leader_error=Exception(NO_HANDLE_ERROR)) is True
+
+
+def test_validator_disagrees_with_leader_error_page_when_it_sees_the_post(direct_vm, with_evidence, kol):
+    # the leader hit an error page; this validator loads the real post, so another leader should try
+    _settle_delivered(direct_vm, with_evidence, kol)
+    assert direct_vm.run_validator(leader_error=Exception(NO_HANDLE_ERROR)) is False
+
+
+def test_validator_disagrees_when_its_copy_is_an_error_page(direct_vm, with_evidence, kol):
+    # the leader judged the real post; this validator only gets an error page, so it cannot confirm
+    mock_page(direct_vm, PAGE_OFF_TOPIC)
+    mock_verdict(direct_vm, False)
     direct_vm.sender = kol
     with_evidence.settle("c1")
-    assert direct_vm.run_validator() is True
+    direct_vm.clear_mocks()
+    mock_page(direct_vm, PAGE_NO_HANDLE)
+    assert direct_vm.run_validator() is False
 
 
 def test_validator_disagrees_when_leader_errored_but_it_did_not(direct_vm, with_evidence, kol):

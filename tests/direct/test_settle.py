@@ -82,14 +82,19 @@ def test_delivered_judged_after_deadline_still_pays_kol(direct_vm, with_evidence
     assert transfers.items == [(addr_bytes(kol), AMOUNT)]
 
 
-def test_missing_handle_is_not_delivered_without_model(direct_vm, with_evidence, kol, transfers):
+def test_missing_handle_is_not_a_verdict_without_model(direct_vm, with_evidence, kol, sponsor, transfers):
     # strict mocks: no LLM mock is registered, so a model call would fail the test
-    mock_page(direct_vm, PAGE_NO_HANDLE)
+    mock_page(direct_vm, PAGE_NO_HANDLE)  # an error page: it does not show the post or its author
     direct_vm.sender = kol
-    with_evidence.settle("c1")
+    with direct_vm.expect_revert("@cryptoanna is not on the evidence page"):
+        with_evidence.settle("c1")
+    # after the deadline the same page cannot close the campaign either
+    direct_vm.warp(AFTER_DEADLINE)
+    direct_vm.sender = sponsor
+    with direct_vm.expect_revert("@cryptoanna is not on the evidence page"):
+        with_evidence.settle("c1")
     c = with_evidence.get_campaign("c1")
-    assert c["verdict"] == "not_delivered"
-    assert "does not appear" in c["reasoning"]
+    assert (c["status"], c["verdict"], c["judgments"]) == ("open", "", 0)
     assert transfers.items == []
 
 
