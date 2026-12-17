@@ -10,6 +10,19 @@ the promise against the page text. The contract pays the KOL only when they
 agree it was delivered, and returns the payment to the sponsor when the
 deadline passes without a delivered verdict.
 
+A copy of the page without the KOL's handle is not judged: a page that carries
+the post always shows it (on X, the author line), so its absence means an
+error, login or rate-limit page. settle fails and can be tried again later, so
+a temporary outage cannot cost the KOL a delivered post.
+
+Bounded recovery: after the deadline, submitted evidence has a settlement
+window (set once at deployment, 1-720 hours; 168 hours by default). If no
+verdict closes the campaign inside that window, because the evidence page keeps
+failing, comes back empty or without the KOL's handle, or the validators never
+agree, anyone can call
+refund_expired and the payment returns to the sponsor. A closed campaign never
+moves money again.
+
 No admin, no owner and no upgrade path: the rules below are the whole contract.
 """
 
@@ -45,6 +58,9 @@ MAX_QUOTE_CHARS = 280
 MAX_REASONING_CHARS = 400
 MAX_CAMPAIGN_DAYS = 180
 MAX_EARLY_JUDGMENTS = 3  # judgments the KOL may request before the deadline
+DEFAULT_SETTLE_WINDOW_HOURS = 168  # after the deadline, time to reach a verdict on submitted evidence
+MIN_SETTLE_WINDOW_HOURS = 1
+MAX_SETTLE_WINDOW_HOURS = 720
 
 ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
 HANDLE_RE = re.compile(r"^@[A-Za-z0-9_]{1,30}$")
@@ -232,12 +248,11 @@ def _assess(page: str, kol_handle: str, promise: str) -> dict:
     """Judge one copy of the page (runs inside the nondet block)."""
     page_norm = _normalize(page)
     if not _contains(page_norm, kol_handle):
-        # Deterministic rule: no handle on the page, no delivery. No model call.
-        return {
-            "delivered": False,
-            "quote": "",
-            "reasoning": f"{kol_handle} does not appear on the evidence page.",
-        }
+        # A page that carries the KOL's post shows their handle (on X, the author line). Without
+        # it this copy is an error, login or rate-limit page, or the wrong page, so it is not a
+        # verdict: settle fails and can be retried, and the settlement window bounds the wait.
+        # No model call.
+        raise gl.vm.UserError(f"{ERROR_TRANSIENT} {kol_handle} is not on the evidence page; it may not have loaded")
     raw = gl.nondet.exec_prompt(_build_prompt(kol_handle, promise, page), response_format="json")
     verdict = _parse_verdict(raw)
     if verdict["delivered"]:
@@ -256,9 +271,14 @@ class MihenkCampaignJudge(gl.contract.Contract):
     campaigns: TreeMap[str, Campaign]
     campaign_ids: DynArray[str]
     total_held: u256
+    settle_window_hours: u256
 
-    def __init__(self):
+    def __init__(self, settle_window_hours: int = DEFAULT_SETTLE_WINDOW_HOURS):
+        hours = int(settle_window_hours)
+        if hours < MIN_SETTLE_WINDOW_HOURS or hours > MAX_SETTLE_WINDOW_HOURS:
+            _fail(f"Settlement window must be {MIN_SETTLE_WINDOW_HOURS}-{MAX_SETTLE_WINDOW_HOURS} hours")
         self.total_held = u256(0)
+        self.settle_window_hours = u256(hours)
 
     # ------------------------------------------------------------ writes
 
@@ -345,6 +365,8 @@ class MihenkCampaignJudge(gl.contract.Contract):
             _fail("No evidence submitted yet")
         now = _now()
         before_deadline = now < _parse_utc(c.deadline)
+        if not before_deadline and now >= self._settle_until(c):
+            _fail("Settlement window has closed; call refund_expired")
         if before_deadline:
             if gl.message.sender_address != c.kol_wallet:
                 _fail("Before the deadline only the KOL can request a judgment")
@@ -367,13 +389,21 @@ class MihenkCampaignJudge(gl.contract.Contract):
 
     @gl.public.write
     def refund_expired(self, campaign_id: str) -> None:
-        """After the deadline, a campaign with no evidence returns to the sponsor."""
+        """Returns the payment to the sponsor after the deadline.
+
+        Without evidence: right after the deadline. With evidence: once the
+        settlement window has closed without a verdict, so a page that keeps
+        failing cannot lock the funds.
+        """
         c = self._get_open(campaign_id)
         now = _now()
         if now < _parse_utc(c.deadline):
             _fail("Deadline has not passed")
         if c.evidence_url:
-            _fail("Evidence was submitted; call settle for the final judgment")
+            until = self._settle_until(c)
+            if now < until:
+                _fail(f"Evidence was submitted; call settle for the final judgment until {_fmt_utc(until)}")
+            c.reasoning = "No verdict closed the campaign within the settlement window; the payment returned to the sponsor."
         self._close(c, STATUS_REFUNDED, c.sponsor, now)
 
     # ------------------------------------------------------------ views
@@ -390,6 +420,7 @@ class MihenkCampaignJudge(gl.contract.Contract):
             "kol_wallet": c.kol_wallet.as_hex,
             "promise": c.promise,
             "deadline": c.deadline,
+            "settle_until": _fmt_utc(self._settle_until(c)),
             "amount": int(c.amount),
             "evidence_url": c.evidence_url,
             "status": c.status,
@@ -404,6 +435,10 @@ class MihenkCampaignJudge(gl.contract.Contract):
     @gl.public.view
     def get_campaign_ids(self) -> list:
         return [cid for cid in self.campaign_ids]
+
+    @gl.public.view
+    def get_settings(self) -> dict:
+        return {"settle_window_hours": int(self.settle_window_hours)}
 
     @gl.public.view
     def get_summary(self) -> dict:
@@ -421,6 +456,9 @@ class MihenkCampaignJudge(gl.contract.Contract):
         if c.status != STATUS_OPEN:
             _fail(f"Campaign is already {c.status}")
         return c
+
+    def _settle_until(self, c: Campaign) -> datetime:
+        return _parse_utc(c.deadline) + timedelta(hours=int(self.settle_window_hours))
 
     def _close(self, c: Campaign, status: str, payee: Address, now: datetime) -> None:
         amount = int(c.amount)
@@ -440,11 +478,14 @@ class MihenkCampaignJudge(gl.contract.Contract):
             leader = leaders_res.calldata
             if not isinstance(leader, dict) or not isinstance(leader.get("delivered"), bool):
                 return False
-            page = _fetch_evidence(evidence_url)
-            # The leader's supporting quote must be on this validator's own copy of the page.
-            if leader["delivered"] and not _contains(_normalize(page), str(leader.get("quote", ""))):
-                return False
-            mine = _assess(page, kol_handle, promise)
+            try:
+                page = _fetch_evidence(evidence_url)
+                # The leader's supporting quote must be on this validator's own copy of the page.
+                if leader["delivered"] and not _contains(_normalize(page), str(leader.get("quote", ""))):
+                    return False
+                mine = _assess(page, kol_handle, promise)
+            except gl.vm.UserError:
+                return False  # no usable copy or verdict here: let another leader try
             return mine["delivered"] == leader["delivered"]
 
         return gl.vm.run_nondet(leader_fn, validator_fn)
